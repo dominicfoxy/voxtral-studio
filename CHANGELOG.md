@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-04-02 — Preview generation on demand
+
+- Replaced auto-generate checkbox with a "Generate All Previews" button in Settings
+- Example text now uses local state and only commits to store on blur, preventing mid-type cache clears and spurious API calls
+- Progress counter shown while generating (e.g. "3/31")
+- Added "Clear Cache" button alongside the preview count
+- Removed `preGenerate` from Settings; store bumped to v11
+
+## 2026-04-02 — In-app audio playback
+
+- Switched Play button and voice previews to play audio inside the app instead of opening the system player
+- Uses fs plugin to read the file as bytes, creates a Blob URL, plays via a hidden `<audio>` element
+- Added `fs:allow-read-file` capability scope for `$TEMP`, `$HOME`, and `/tmp`
+
+## 2026-04-02 — Voice preview with caching
+
+- Added preview button (speaker icon) to every voice card in the voice panel
+- Previews are generated on demand using the example text from Settings, then cached to the app cache directory
+- Cached previews show a brighter icon; clicking replays without hitting the API
+- Added "Voice Preview" section to Settings: example text field and pre-generate toggle
+- Pre-generate mode automatically generates previews for all voices in the background after load
+- Changing example text clears the preview cache so stale clips are not replayed
+- Store bumped to v10
+
 ## 2026-04-01 — Voice pagination fix, Play/folder buttons, API key hygiene
 
 - Fixed voice list pagination: API uses `?offset=N` not `?page=N`; now fetches all 31 built-in voices (Paul, Oliver, Marie, Jane)

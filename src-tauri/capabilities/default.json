@@ -16,6 +16,15 @@
         { "path": "/tmp/**" }
       ]
     },
+    {
+      "identifier": "fs:allow-read-file",
+      "allow": [
+        { "path": "$TEMP/**" },
+        { "path": "$HOME/**" },
+        { "path": "/tmp/**" },
+        { "path": "$APPCACHE/**" }
+      ]
+    },
     "fs:default",
     "dialog:default"
   ]

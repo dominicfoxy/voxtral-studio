@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
-import { FolderOpen, Eye, EyeOff } from "lucide-react";
+import { FolderOpen, Eye, EyeOff, Loader } from "lucide-react";
+import { appCacheDir } from "@tauri-apps/api/path";
 import { useStore } from "../store";
 import { BUILT_IN_THEMES } from "../lib/themes";
-import { mistralTestConnection } from "../lib/voxtral";
+import { mistralTestConnection, mistralSpeech } from "../lib/voxtral";
 import PageHeader from "../components/PageHeader";
 
 const label: React.CSSProperties = {
@@ -21,11 +22,50 @@ const field: React.CSSProperties = { marginBottom: "20px" };
 type TestStatus = "idle" | "testing" | "ok" | "fail";
 
 export default function SettingsPage() {
-  const { settings, setSettings } = useStore();
+  const { settings, setSettings, builtInVoices, userApiVoices, customVoices, voicePreviewPaths, setVoicePreviewPath, clearVoicePreviewPaths } = useStore();
   const [localScale, setLocalScale] = useState(settings.uiScale ?? 1.0);
+  const [localExampleText, setLocalExampleText] = useState(settings.exampleText);
   const [showApiKey, setShowApiKey] = useState(false);
   const [testStatus, setTestStatus] = useState<TestStatus>("idle");
   const [testError, setTestError] = useState("");
+  const [previewGenStatus, setPreviewGenStatus] = useState<"idle" | "running" | "done">("idle");
+  const [previewGenProgress, setPreviewGenProgress] = useState({ done: 0, total: 0 });
+
+  const commitExampleText = () => {
+    if (localExampleText !== settings.exampleText) {
+      clearVoicePreviewPaths();
+      setSettings({ exampleText: localExampleText });
+    }
+  };
+
+  const generateAllPreviews = async () => {
+    if (!settings.mistralApiKey || !settings.exampleText || previewGenStatus === "running") return;
+    const allVoices = [
+      ...builtInVoices.map((v) => v.id),
+      ...userApiVoices.map((v) => v.id),
+      ...customVoices.map((v) => v.mistralVoiceId),
+    ];
+    const uncached = allVoices.filter((id) => !voicePreviewPaths[id]);
+    if (uncached.length === 0) { setPreviewGenStatus("done"); return; }
+    setPreviewGenStatus("running");
+    setPreviewGenProgress({ done: 0, total: uncached.length });
+    const cacheDir = (await appCacheDir()).replace(/\/+$/, "");
+    for (const voiceId of uncached) {
+      try {
+        const outPath = `${cacheDir}/previews/${voiceId}.wav`;
+        const saved = await mistralSpeech({
+          apiKey: settings.mistralApiKey,
+          input: settings.exampleText,
+          voiceId,
+          format: "wav",
+          outputPath: outPath,
+        });
+        setVoicePreviewPath(voiceId, saved);
+      } catch {}
+      setPreviewGenProgress((p) => ({ ...p, done: p.done + 1 }));
+    }
+    setPreviewGenStatus("done");
+  };
 
   const pickDir = async () => {
     const dir = await invoke<string | null>("pick_directory");
@@ -146,6 +186,58 @@ export default function SettingsPage() {
             </label>
           </div>
 
+          {/* Voice Preview */}
+          <div style={{ height: "1px", background: "var(--border)", marginBottom: "20px" }} />
+          <div style={{
+            fontFamily: "var(--font-display)", fontSize: "14px", fontWeight: 700,
+            color: "var(--text-primary)", marginBottom: "16px",
+            paddingBottom: "8px", borderBottom: "1px solid var(--border)",
+          }}>
+            Voice Preview
+          </div>
+
+          <div style={field}>
+            <div style={label}>Example Text</div>
+            <div style={{ fontFamily: "var(--font-body)", fontStyle: "italic", fontSize: "14px", color: "var(--text-secondary)", marginBottom: "6px" }}>
+              Text used when previewing voices. Saved on blur — changing it clears cached previews.
+            </div>
+            <textarea
+              value={localExampleText}
+              onChange={(e) => setLocalExampleText(e.target.value)}
+              onBlur={commitExampleText}
+              rows={3}
+              style={{ width: "100%", fontFamily: "var(--font-mono)", fontSize: "12px", resize: "vertical" }}
+            />
+          </div>
+
+          <div style={field}>
+            <div style={label}>Cached Previews</div>
+            <div style={{ fontFamily: "var(--font-body)", fontStyle: "italic", fontSize: "14px", color: "var(--text-secondary)", marginBottom: "8px" }}>
+              {Object.keys(voicePreviewPaths).length} of {builtInVoices.length + userApiVoices.length + customVoices.length} voices cached.
+            </div>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <button
+                className="btn-ghost"
+                onClick={generateAllPreviews}
+                disabled={!settings.mistralApiKey || previewGenStatus === "running"}
+                style={{ display: "flex", alignItems: "center", gap: "6px", padding: "6px 14px" }}
+              >
+                {previewGenStatus === "running"
+                  ? <><Loader size={12} style={{ animation: "spin 1s linear infinite" }} /> Generating… {previewGenProgress.done}/{previewGenProgress.total}</>
+                  : previewGenStatus === "done" ? "✓ Done" : "Generate All Previews"}
+              </button>
+              {Object.keys(voicePreviewPaths).length > 0 && (
+                <button
+                  className="btn-ghost"
+                  onClick={clearVoicePreviewPaths}
+                  style={{ padding: "6px 14px", fontSize: "11px", color: "var(--text-muted)" }}
+                >
+                  Clear Cache
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Display */}
           <div style={{ height: "1px", background: "var(--border)", marginBottom: "20px" }} />
           <div style={{
@@ -223,6 +315,7 @@ export default function SettingsPage() {
 
         </div>
       </div>
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
     </div>
   );
 }

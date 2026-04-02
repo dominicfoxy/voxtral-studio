@@ -127,6 +127,22 @@ export default function App() {
                     }}>
                       {label}
                     </div>
+                    {id === "voices" && (
+                      <span style={{
+                        fontFamily: "var(--font-mono)",
+                        fontSize: "8px",
+                        fontWeight: 700,
+                        letterSpacing: "0.06em",
+                        textTransform: "uppercase",
+                        background: "var(--red-dim)",
+                        color: "var(--red-bright)",
+                        border: "1px solid var(--red)",
+                        borderRadius: "3px",
+                        padding: "1px 4px",
+                      }}>
+                        untested
+                      </span>
+                    )}
                   </div>
                   <div style={{
                     fontFamily: "var(--font-mono)",

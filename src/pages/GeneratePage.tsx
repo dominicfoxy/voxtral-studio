@@ -1,9 +1,19 @@
-import { useState } from "react";
-import { Mic, Play, Loader, Mic2, RefreshCw, FolderOpen, ChevronRight } from "lucide-react";
+import { useRef, useState } from "react";
+import { Mic, Play, Loader, Mic2, RefreshCw, FolderOpen, ChevronRight, Volume2 } from "lucide-react";
 import { openPath } from "@tauri-apps/plugin-opener";
+import { appCacheDir } from "@tauri-apps/api/path";
+import { readFile } from "@tauri-apps/plugin-fs";
 import { useStore, type Format, type MistralVoice, type CustomVoice } from "../store";
 import { mistralSpeech, mistralListVoices } from "../lib/voxtral";
 import PageHeader from "../components/PageHeader";
+
+const MIME: Record<string, string> = {
+  wav: "audio/wav", mp3: "audio/mpeg", flac: "audio/flac", opus: "audio/ogg",
+};
+
+function extOf(path: string): string {
+  return path.split(".").pop()?.toLowerCase() ?? "wav";
+}
 
 const FORMATS: Format[] = ["wav", "mp3", "flac", "opus"];
 
@@ -16,53 +26,84 @@ function outputPath(settings: import("../store").Settings): string {
   return `/tmp/voxtral-studio/output.${ext}`;
 }
 
-function VoiceCard({ name, sub, selected, onClick }: {
+function VoiceCard({ name, sub, selected, cached, previewing, onClick, onPreview }: {
   name: string;
   sub?: string;
   selected: boolean;
+  cached: boolean;
+  previewing: boolean;
   onClick: () => void;
+  onPreview: () => void;
 }) {
   return (
-    <button
-      onClick={onClick}
+    <div
       style={{
-        display: "block",
-        width: "100%",
-        textAlign: "left",
-        padding: "7px 10px",
+        display: "flex",
+        alignItems: "center",
         borderRadius: "4px",
         border: `1px solid ${selected ? "var(--accent-dim)" : "transparent"}`,
         background: selected ? "var(--accent-glow)" : "transparent",
-        cursor: "pointer",
         transition: "all 0.12s",
       }}
       onMouseEnter={(e) => {
-        if (!selected) (e.currentTarget as HTMLButtonElement).style.background = "var(--bg-3)";
+        if (!selected) (e.currentTarget as HTMLDivElement).style.background = "var(--bg-3)";
       }}
       onMouseLeave={(e) => {
-        if (!selected) (e.currentTarget as HTMLButtonElement).style.background = "transparent";
+        if (!selected) (e.currentTarget as HTMLDivElement).style.background = "transparent";
       }}
     >
-      <div style={{
-        fontFamily: "var(--font-display)",
-        fontSize: "12px",
-        fontWeight: selected ? 700 : 500,
-        color: selected ? "var(--accent-bright)" : "var(--text-primary)",
-        lineHeight: 1.3,
-      }}>
-        {name}
-      </div>
-      {sub && (
+      <button
+        onClick={onClick}
+        style={{
+          flex: 1,
+          textAlign: "left",
+          padding: "7px 6px 7px 10px",
+          background: "none",
+          border: "none",
+          cursor: "pointer",
+          minWidth: 0,
+        }}
+      >
         <div style={{
-          fontFamily: "var(--font-mono)",
-          fontSize: "10px",
-          color: selected ? "var(--accent-dim)" : "var(--text-muted)",
-          marginTop: "1px",
+          fontFamily: "var(--font-display)",
+          fontSize: "12px",
+          fontWeight: selected ? 700 : 500,
+          color: selected ? "var(--accent-bright)" : "var(--text-primary)",
+          lineHeight: 1.3,
         }}>
-          {sub}
+          {name}
         </div>
-      )}
-    </button>
+        {sub && (
+          <div style={{
+            fontFamily: "var(--font-mono)",
+            fontSize: "10px",
+            color: selected ? "var(--accent-dim)" : "var(--text-muted)",
+            marginTop: "1px",
+          }}>
+            {sub}
+          </div>
+        )}
+      </button>
+      <button
+        onClick={(e) => { e.stopPropagation(); onPreview(); }}
+        title={cached ? "Play cached preview" : "Generate preview"}
+        style={{
+          background: "none",
+          border: "none",
+          padding: "4px 6px",
+          cursor: "pointer",
+          flexShrink: 0,
+          color: cached ? "var(--accent-dim)" : "var(--text-muted)",
+          opacity: previewing ? 1 : undefined,
+          display: "flex",
+          alignItems: "center",
+        }}
+      >
+        {previewing
+          ? <Loader size={10} strokeWidth={2} style={{ animation: "spin 1s linear infinite" }} />
+          : <Volume2 size={10} strokeWidth={cached ? 2 : 1.5} />}
+      </button>
+    </div>
   );
 }
 
@@ -77,13 +118,57 @@ const sectionLabel: React.CSSProperties = {
 };
 
 export default function GeneratePage() {
-  const { settings, setSettings, lastAudioPath, setLastAudioPath, customVoices, builtInVoices, userApiVoices, setBuiltInVoices, setUserApiVoices } = useStore();
+  const { settings, setSettings, lastAudioPath, setLastAudioPath, customVoices, builtInVoices, userApiVoices, setBuiltInVoices, setUserApiVoices, voicePreviewPaths, setVoicePreviewPath } = useStore();
   const [text, setText] = useState("");
   const [status, setStatus] = useState<"idle" | "generating" | "ready" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [customOpen, setCustomOpen] = useState(true);
   const [builtInOpen, setBuiltInOpen] = useState(true);
+  const [previewingIds, setPreviewingIds] = useState<Set<string>>(new Set());
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const blobUrlRef = useRef<string | null>(null);
+
+  const playFile = async (path: string) => {
+    if (!audioRef.current) return;
+    const bytes = await readFile(path);
+    const mime = MIME[extOf(path)] ?? "audio/wav";
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    blobUrlRef.current = url;
+    audioRef.current.src = url;
+    audioRef.current.play();
+  };
+
+  const previewVoice = async (voiceId: string) => {
+    if (previewingIds.has(voiceId) || !settings.mistralApiKey || !settings.exampleText) return;
+
+    // If already cached, just play it
+    if (voicePreviewPaths[voiceId]) {
+      try { await playFile(voicePreviewPaths[voiceId]); return; } catch {}
+      // Cache path stale — fall through to regenerate
+    }
+
+    setPreviewingIds((s) => new Set(s).add(voiceId));
+    try {
+      const cacheDir = (await appCacheDir()).replace(/\/+$/, "");
+      const outPath = `${cacheDir}/previews/${voiceId}.wav`;
+      const saved = await mistralSpeech({
+        apiKey: settings.mistralApiKey,
+        input: settings.exampleText,
+        voiceId,
+        format: "wav",
+        outputPath: outPath,
+      });
+      setVoicePreviewPath(voiceId, saved);
+      await playFile(saved);
+    } catch (e: unknown) {
+      setErrorMsg(`Preview failed: ${String(e)}`);
+      setStatus("error");
+    } finally {
+      setPreviewingIds((s) => { const n = new Set(s); n.delete(voiceId); return n; });
+    }
+  };
 
   const refreshVoices = async () => {
     if (!settings.mistralApiKey || refreshing) return;
@@ -125,7 +210,7 @@ export default function GeneratePage() {
   const play = async () => {
     if (!lastAudioPath) return;
     try {
-      await openPath(lastAudioPath);
+      await playFile(lastAudioPath);
     } catch (e: unknown) {
       setErrorMsg(`Play failed: ${String(e)}`);
       setStatus("error");
@@ -237,7 +322,10 @@ export default function GeneratePage() {
                           name={v.name}
                           sub={customSub(v)}
                           selected={settings.voice === v.mistralVoiceId}
+                          cached={!!voicePreviewPaths[v.mistralVoiceId]}
+                          previewing={previewingIds.has(v.mistralVoiceId)}
                           onClick={() => setSettings({ voice: v.mistralVoiceId })}
+                          onPreview={() => previewVoice(v.mistralVoiceId)}
                         />
                       ))}
                       {unlinkedApiVoices.map((v) => (
@@ -245,7 +333,10 @@ export default function GeneratePage() {
                           key={v.id}
                           name={v.name}
                           selected={settings.voice === v.id}
+                          cached={!!voicePreviewPaths[v.id]}
+                          previewing={previewingIds.has(v.id)}
                           onClick={() => setSettings({ voice: v.id })}
+                          onPreview={() => previewVoice(v.id)}
                         />
                       ))}
                     </>}
@@ -266,7 +357,10 @@ export default function GeneratePage() {
                         name={v.name}
                         sub={builtInSub(v)}
                         selected={settings.voice === v.id}
+                        cached={!!voicePreviewPaths[v.id]}
+                        previewing={previewingIds.has(v.id)}
                         onClick={() => setSettings({ voice: v.id })}
+                        onPreview={() => previewVoice(v.id)}
                       />
                     ))}
                   </div>
@@ -348,6 +442,7 @@ export default function GeneratePage() {
 
       </div>
 
+      <audio ref={audioRef} style={{ display: "none" }} />
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
     </div>
   );
